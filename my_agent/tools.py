@@ -1,30 +1,40 @@
 
-# Import your existing RAG function
-from app.rag.pipeline import retrieve_answer
+from typing import Optional
+
+from app.services.rag_service import RAGService
+
+# FastAPI injects its already-initialized RAG service here.
+_rag_service: Optional[RAGService] = None
+
+
+def configure_rag_service(service: RAGService) -> None:
+    global _rag_service
+    _rag_service = service
 
 
 def search_jntuh_documents(query: str) -> dict:
     """
-    Search JNTUH documents for academic information.
-
-    Args:
-        query: The student's question about JNTUH.
-
-    Returns:
-        Retrieved answer from the JNTUH knowledge base.
+    Search the JNTUH knowledge base for academic and university information.
+    Use this for regulations, exams, results, fees, academic schedules,
+    and other JNTUH-specific questions.
     """
+    if _rag_service is None:
+        return {
+            "status": "error",
+            "message": "JNTUH document search is not initialized."
+        }
 
     try:
-        result = retrieve_answer(query)
+        answer, sources = _rag_service.ask(query)
 
         return {
             "status": "success",
-            "query": query,
-            "result": result
+            "answer": answer,
+            "sources": sources
         }
 
     except Exception as e:
         return {
             "status": "error",
-            "message": str(e)
+            "message": f"Document search failed: {str(e)}"
         }

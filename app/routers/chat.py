@@ -1,29 +1,73 @@
+
 import logging
+import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 
 from app.schemas.chat import ChatRequest, ChatResponse
-from app.services.rag_service import LLMGenerationError, RAGService
+from google.genai import types
 
 logger = logging.getLogger("jntuh.chat")
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
 
-# Plain `def` (not async): retrieval + Gemini calls are blocking, so FastAPI runs them in a
-# worker thread and the server stays responsive for other requests.
 @router.post("/chat", response_model=ChatResponse)
-def chat(payload: ChatRequest, request: Request) -> ChatResponse:
-    rag_service: RAGService = request.app.state.rag_service
+async def chat(payload: ChatRequest, request: Request):
+
+    runner = request.app.state.agent_runner
+    session_service = request.app.state.session_service
+
+    # Temporary session per request for the first milestone.
+    # We'll add persistent conversation IDs in the next milestone.
+    user_id = "web-user"
+    session_id = str(uuid.uuid4())
 
     try:
-        answer, sources = rag_service.ask(payload.question, top_k=payload.top_k)
-    except LLMGenerationError:
-        # full error is logged for you; the student only sees a friendly message
-        logger.exception("Gemini generation failed")
-        raise HTTPException(status_code=502, detail="The AI model could not generate an answer right now. Please try again.")
-    except Exception:
-        logger.exception("Unexpected error while answering")
-        raise HTTPException(status_code=500, detail="Something went wrong while processing your question.")
+        session = await session_service.create_session(
+            app_name="jntuh_assistant",
+            user_id=user_id,
+            session_id=session_id
+        )
 
-    return ChatResponse(answer=answer, sources=sources)
+        message = types.Content(
+            role="user",
+            parts=[
+                types.Part.from_text(text=payload.question)
+            ]
+        )
+
+        answer = ""
+
+        async for event in runner.run_async(
+            user_id=user_id,
+            session_id=session.id,
+            new_message=message
+        ):
+            if event.is_final_response() and event.content:
+                answer = "".join(
+                    part.text
+                    for part in event.content.parts or []
+                    if part.text
+                )
+
+        if not answer:
+            raise HTTPException(
+                status_code=502,
+                detail="The agent did not generate a response."
+            )
+
+        return ChatResponse(
+            answer=answer,
+            sources=[]
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        logger.exception("Agent execution failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Something went wrong while processing your question."
+        )
